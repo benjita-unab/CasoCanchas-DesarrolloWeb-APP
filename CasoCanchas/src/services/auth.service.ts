@@ -1,6 +1,7 @@
 import api from './api';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { STORAGE_KEYS } from '../constants/config';
+import { firebaseAuthService } from './firebase-auth.service';
 
 export interface LoginCredentials {
   email: string;
@@ -134,8 +135,74 @@ export const authService = {
   },
 
   async logout(): Promise<void> {
+    // Cerrar sesión de Firebase (si existe)
+    try {
+      await firebaseAuthService.signOut();
+    } catch (error) {
+      console.log('No hay sesión de Firebase activa');
+    }
+    
     await AsyncStorage.removeItem(STORAGE_KEYS.AUTH_TOKEN);
     await AsyncStorage.removeItem(STORAGE_KEYS.USER_DATA);
+  },
+
+  /**
+   * Login con Google usando Firebase
+   */
+  async loginWithGoogle(): Promise<AuthResponse> {
+    try {
+      // 1. Autenticar con Firebase/Google
+      const firebaseUser = await firebaseAuthService.signInWithGoogle();
+
+      if (!firebaseUser) {
+        throw new Error('No se pudo obtener información del usuario');
+      }
+
+      // 2. Enviar datos a tu backend para crear/sincronizar usuario
+      // Si tu backend no tiene este endpoint, comentar esta sección
+      // y solo usar la autenticación de Firebase
+      try {
+        const { data } = await api.post('/api/v1/auth/google-login', {
+          uid: firebaseUser.uid,
+          email: firebaseUser.email,
+          displayName: firebaseUser.displayName,
+          photoURL: firebaseUser.photoURL,
+        });
+
+        // 3. Guardar token de tu backend
+        await AsyncStorage.setItem(STORAGE_KEYS.AUTH_TOKEN, data.access_token);
+        await AsyncStorage.setItem(STORAGE_KEYS.USER_DATA, JSON.stringify(data.user));
+
+        return data;
+      } catch (backendError: any) {
+        // Si el backend no soporta Google login aún, crear sesión local
+        console.log('Backend no soporta Google login, creando sesión local');
+        
+        const localUser = {
+          id_usuario: 0, // ID temporal
+          email: firebaseUser.email || '',
+          nombre: firebaseUser.displayName || 'Usuario de Google',
+          telefono: firebaseUser.phoneNumber || '',
+        };
+
+        await AsyncStorage.setItem(STORAGE_KEYS.AUTH_TOKEN, firebaseUser.uid);
+        await AsyncStorage.setItem(STORAGE_KEYS.USER_DATA, JSON.stringify(localUser));
+
+        return {
+          access_token: firebaseUser.uid,
+          token_type: 'Bearer',
+          user: localUser,
+        };
+      }
+    } catch (error: any) {
+      console.error('Error en loginWithGoogle:', error);
+      
+      if (error.message === 'CANCELLED') {
+        throw new Error('Inicio de sesión cancelado');
+      }
+      
+      throw error;
+    }
   },
 
   async getCurrentUser() {
